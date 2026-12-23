@@ -242,6 +242,9 @@ open class TabBarControllerImpl: ViewController, TabBarController {
     }
     
     private var debugTapCounter: (Double, Int) = (0.0, 0)
+    // Orbit: independent gesture counter for the configured Chats tab only.
+    public weak var orbitTripleTapController: ViewController?
+    private var orbitTapCounter: (timestamp: Double, count: Int) = (0.0, 0)
     
     public func frameForControllerTab(controller: ViewController) -> CGRect? {
         if let index = self.controllers.firstIndex(of: controller) {
@@ -276,26 +279,47 @@ open class TabBarControllerImpl: ViewController, TabBarController {
                 // A tap on the bar ends a swipe between tabs where it is.
                 strongSelf.finishTabSwipeImmediately()
                 
-                if longTap, let controller = strongSelf.controllers[index] as? TabBarContainedController {
+                guard strongSelf.controllers.indices.contains(index) else {
+                    return
+                }
+                let selectedController = strongSelf.controllers[index]
+                let isOrbitTab = selectedController === strongSelf.orbitTripleTapController
+                if longTap || !isOrbitTab {
+                    strongSelf.orbitTapCounter = (0.0, 0)
+                }
+                if longTap, let controller = selectedController as? TabBarContainedController {
                     controller.presentTabBarPreviewingController(sourceNodes: itemNodes)
                     return
                 }
 
                 let timestamp = CACurrentMediaTime()
-                if strongSelf.debugTapCounter.0 < timestamp - 0.4 {
-                    strongSelf.debugTapCounter.0 = timestamp
-                    strongSelf.debugTapCounter.1 = 0
-                }
-                    
-                if strongSelf.debugTapCounter.0 >= timestamp - 0.4 {
-                    strongSelf.debugTapCounter.0 = timestamp
-                    strongSelf.debugTapCounter.1 += 1
-                }
-                
-                if strongSelf.debugTapCounter.1 >= 10 {
-                    strongSelf.debugTapCounter.1 = 0
-                    
-                    strongSelf.controllers[index].tabBarItemDebugTapAction?()
+                if isOrbitTab {
+                    strongSelf.debugTapCounter = (0.0, 0)
+                    if !longTap {
+                        if timestamp - strongSelf.orbitTapCounter.timestamp > 0.4 {
+                            strongSelf.orbitTapCounter.count = 0
+                        }
+                        strongSelf.orbitTapCounter.timestamp = timestamp
+                        strongSelf.orbitTapCounter.count += 1
+                        if strongSelf.orbitTapCounter.count == 3 {
+                            strongSelf.orbitTapCounter = (0.0, 0)
+                            selectedController.tabBarItemDebugTapAction?()
+                        }
+                    }
+                } else {
+                    // Preserve Telegram's original debug action on all other tabs.
+                    if strongSelf.debugTapCounter.0 < timestamp - 0.4 {
+                        strongSelf.debugTapCounter.0 = timestamp
+                        strongSelf.debugTapCounter.1 = 0
+                    }
+                    if strongSelf.debugTapCounter.0 >= timestamp - 0.4 {
+                        strongSelf.debugTapCounter.0 = timestamp
+                        strongSelf.debugTapCounter.1 += 1
+                    }
+                    if strongSelf.debugTapCounter.1 >= 10 {
+                        strongSelf.debugTapCounter.1 = 0
+                        selectedController.tabBarItemDebugTapAction?()
+                    }
                 }
                 
                 if let validLayout = strongSelf.validLayout {
@@ -1085,6 +1109,7 @@ open class TabBarControllerImpl: ViewController, TabBarController {
     public func setControllers(_ controllers: [ViewController], selectedIndex: Int?) {
         // A swipe between tabs is between two of the tabs being replaced: it ends where it is.
         self.finishTabSwipeImmediately()
+        self.orbitTapCounter = (0.0, 0)
         
         var updatedSelectedIndex: Int? = selectedIndex
         if updatedSelectedIndex == nil, let selectedIndex = self._selectedIndex, selectedIndex < self.controllers.count {
