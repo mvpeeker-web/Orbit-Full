@@ -239,6 +239,11 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
             controllers.append(newsController)
         }
         controllers.append(chatListController)
+        // Orbit: reuse the tab bar's existing multi-tap callback.
+        tabBarController.orbitTripleTapController = chatListController
+        chatListController.tabBarItemDebugTapAction = { [weak self] in
+            self?.orbitShowVisualMenu()
+        }
         
         var restoreSettignsController: (ViewController & SettingsController)?
         if let sharedContext = self.context.sharedContext as? SharedAccountContextImpl {
@@ -991,6 +996,115 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
     
     public func startNewCall() {
         self.callListController?.tabBarActivateSearch()
+    }
+
+    // Orbit local previews. No Telegram API requests or changes to server data.
+    private var orbitVisualKey: String {
+        return "orbit.preview.v1." + String(describing: self.context.account.peerId)
+    }
+
+    private var orbitPreviewStars: Int {
+        get { return UserDefaults.standard.integer(forKey: self.orbitVisualKey + ".stars") }
+        set { UserDefaults.standard.set(newValue, forKey: self.orbitVisualKey + ".stars") }
+    }
+
+    private var orbitPreviewGifts: [String] {
+        get { return UserDefaults.standard.stringArray(forKey: self.orbitVisualKey + ".gifts") ?? [] }
+        set { UserDefaults.standard.set(newValue, forKey: self.orbitVisualKey + ".gifts") }
+    }
+
+    private func orbitPresent(_ alert: UIAlertController) {
+        guard var presenter = self.viewIfLoaded?.window?.rootViewController else { return }
+        while let next = presenter.presentedViewController {
+            if next is UIAlertController { return }
+            presenter = next
+        }
+        presenter.present(alert, animated: true, completion: nil)
+    }
+
+    private func orbitShowVisualMenu() {
+        let alert = UIAlertController(title: "Orbit • Визуал", message: "Локальная демонстрация — не реальные подарки или звёзды.\n\nЗвёзды: \(self.orbitPreviewStars)\nПодарки: \(self.orbitPreviewGifts.count)", preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Подарки", style: .default, handler: { [weak self] _ in
+            self?.orbitAfterDismiss { $0.orbitShowGifts() }
+        }))
+        alert.addAction(UIAlertAction(title: "Баланс звёзд", style: .default, handler: { [weak self] _ in
+            self?.orbitAfterDismiss { $0.orbitEditStars() }
+        }))
+        alert.addAction(UIAlertAction(title: "Очистить локальный профиль", style: .destructive, handler: { [weak self] _ in
+            self?.orbitAfterDismiss { $0.orbitConfirmReset() }
+        }))
+        alert.addAction(UIAlertAction(title: "Закрыть", style: .cancel))
+        self.orbitPresent(alert)
+    }
+
+    private func orbitAfterDismiss(_ action: @escaping (TelegramRootController) -> Void) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+            guard let self else { return }
+            action(self)
+        }
+    }
+
+    private func orbitEditStars() {
+        let alert = UIAlertController(title: "Визуальные звёзды", message: "Только локальный баланс предпросмотра.", preferredStyle: .alert)
+        alert.addTextField { [weak self] field in
+            field.keyboardType = .numberPad
+            field.text = String(self?.orbitPreviewStars ?? 0)
+        }
+        alert.addAction(UIAlertAction(title: "Сохранить", style: .default, handler: { [weak self, weak alert] _ in
+            guard let self else { return }
+            if let value = Int(alert?.textFields?.first?.text ?? ""), value >= 0, value <= 1_000_000_000 {
+                self.orbitPreviewStars = value
+            }
+            self.orbitAfterDismiss { $0.orbitShowVisualMenu() }
+        }))
+        alert.addAction(UIAlertAction(title: "Назад", style: .cancel, handler: { [weak self] _ in
+            self?.orbitAfterDismiss { $0.orbitShowVisualMenu() }
+        }))
+        self.orbitPresent(alert)
+    }
+
+    private func orbitShowGifts() {
+        let gifts = self.orbitPreviewGifts
+        let message = gifts.isEmpty ? "Локальная коллекция пуста." : gifts.suffix(20).map { "🎁 " + $0 }.joined(separator: "\n")
+        let alert = UIAlertController(title: "Визуальные подарки (демо)", message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Добавить подарок", style: .default, handler: { [weak self] _ in
+            self?.orbitAfterDismiss { $0.orbitAddGift() }
+        }))
+        alert.addAction(UIAlertAction(title: "Назад", style: .cancel, handler: { [weak self] _ in
+            self?.orbitAfterDismiss { $0.orbitShowVisualMenu() }
+        }))
+        self.orbitPresent(alert)
+    }
+
+    private func orbitAddGift() {
+        let alert = UIAlertController(title: "Добавить демо-подарок", message: "Название локального подарка. Он не появится у других пользователей.", preferredStyle: .alert)
+        alert.addTextField { field in field.placeholder = "Название" }
+        alert.addAction(UIAlertAction(title: "Добавить", style: .default, handler: { [weak self, weak alert] _ in
+            guard let self else { return }
+            let name = (alert?.textFields?.first?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !name.isEmpty, self.orbitPreviewGifts.count < 100 {
+                self.orbitPreviewGifts.append(String(name.prefix(80)))
+            }
+            self.orbitAfterDismiss { $0.orbitShowGifts() }
+        }))
+        alert.addAction(UIAlertAction(title: "Назад", style: .cancel, handler: { [weak self] _ in
+            self?.orbitAfterDismiss { $0.orbitShowGifts() }
+        }))
+        self.orbitPresent(alert)
+    }
+
+    private func orbitConfirmReset() {
+        let alert = UIAlertController(title: "Очистить визуал?", message: "Будут удалены только локальные демо-подарки и звёзды Orbit. Аккаунт Telegram не изменится.", preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Очистить", style: .destructive, handler: { [weak self] _ in
+            guard let self else { return }
+            self.orbitPreviewStars = 0
+            self.orbitPreviewGifts = []
+            self.orbitAfterDismiss { $0.orbitShowVisualMenu() }
+        }))
+        alert.addAction(UIAlertAction(title: "Отмена", style: .cancel, handler: { [weak self] _ in
+            self?.orbitAfterDismiss { $0.orbitShowVisualMenu() }
+        }))
+        self.orbitPresent(alert)
     }
 }
 
